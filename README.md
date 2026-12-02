@@ -1,9 +1,30 @@
-# ai-pr-reviewer
+# UND AI PR Reviewer
 
-[![CI](https://github.com/mayank-urnextdoor/ai-pr-reviewer/actions/workflows/ci.yml/badge.svg)](https://github.com/mayank-urnextdoor/ai-pr-reviewer/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p>
+  <a href="https://github.com/mayank-urnextdoor/ai-pr-reviewer/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mayank-urnextdoor/ai-pr-reviewer/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/mayank-urnextdoor/ai-pr-reviewer/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/mayank-urnextdoor/ai-pr-reviewer?sort=semver"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="action.yml"><img alt="Runtime: node24" src="https://img.shields.io/badge/runtime-node24-339933.svg"></a>
+</p>
 
-A GitHub Action that reviews pull requests with Claude and posts the results as a normal GitHub review: inline comments on the changed lines, one-click suggestion blocks where the fix is concrete, and a single summary comment that is updated on each push.
+A GitHub Action (repository `ai-pr-reviewer`) that reviews pull requests with Claude and posts the results as a normal GitHub review: inline comments on the changed lines, one-click suggestion blocks where the fix is concrete, and a single summary comment that is updated on each push.
+
+> [!NOTE]
+> **Status: v1, early.** The diff parsing, line mapping, dedupe and posting logic is covered by offline tests with GitHub and the Anthropic API stubbed. A full run against the live Claude API has not been recorded yet, so treat the first runs on your repository as a trial and report anything odd in an issue.
+
+<p>
+  <a href="#why">Why</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#inputs">Inputs</a> ·
+  <a href="#outputs">Outputs</a> ·
+  <a href="#permissions">Permissions</a> ·
+  <a href="#more-examples">Examples</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#cost-control">Cost</a> ·
+  <a href="#limitations">Limitations</a> ·
+  <a href="#development">Development</a>
+</p>
 
 ## Why
 
@@ -14,9 +35,10 @@ Most "AI review" bots fail in the same few ways: comments on lines that are not 
 - **Noise and cost are bounded.** `severity_threshold`, `max_comments`, `max_tokens_per_chunk` and `max_chunks` cap what gets posted and what gets sent. Lockfiles, generated, vendored and binary files are skipped by default.
 - **Untrusted code is never executed.** The action reads the diff through the API; it needs no checkout.
 
-## Usage
+## Quick start
 
-Add an `ANTHROPIC_API_KEY` repository secret, then create `.github/workflows/review.yml`:
+1. Add an `ANTHROPIC_API_KEY` repository secret (Settings, then Secrets and variables, then Actions).
+2. Create `.github/workflows/review.yml`:
 
 ```yaml
 name: AI review
@@ -42,9 +64,29 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
+3. Open or update a pull request. The review appears as inline comments plus one summary comment, and the job summary shows the same results and the tokens used.
+
 A fuller example is in [`examples/review.yml`](examples/review.yml).
 
-### Inputs
+### Versions
+
+| `uses:` line | What you get |
+| --- | --- |
+| `mayank-urnextdoor/ai-pr-reviewer@v1` | The latest `v1.x.y`. The `v1` tag moves with each compatible release. |
+| `mayank-urnextdoor/ai-pr-reviewer@v1.0.2` | Exactly this release. |
+| `mayank-urnextdoor/ai-pr-reviewer@<full commit SHA>` | The commit a release tag points to. Tags can be moved; a full SHA cannot. |
+
+Release notes are on the [releases page](https://github.com/mayank-urnextdoor/ai-pr-reviewer/releases).
+
+`v1.0.2` renames the action from "AI PR Reviewer (Claude)" to "UND AI PR Reviewer" for the Marketplace listing. Behaviour, inputs and outputs are unchanged, and the `uses:` path stays `mayank-urnextdoor/ai-pr-reviewer`.
+
+### Requirements
+
+- Triggered by `pull_request` (or `pull_request_target`, see [Security](#security)). Other events log a warning and skip.
+- The action runs on the `node24` runtime. GitHub-hosted runners support it; self-hosted runners need a runner version with `node24` support.
+- No `actions/checkout` step. The action reads the diff through the GitHub API.
+
+## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -66,7 +108,7 @@ A fuller example is in [`examples/review.yml`](examples/review.yml).
 | `skip_drafts` | `true` | Do not review draft PRs. |
 | `dry_run` | `false` | Review and write the job summary, but post nothing to the PR. |
 
-### Outputs
+## Outputs
 
 | Output | Description |
 | --- | --- |
@@ -77,6 +119,63 @@ A fuller example is in [`examples/review.yml`](examples/review.yml).
 | `model` | The requested model. |
 
 When the review is skipped (no API key, a draft PR, or an unsupported event), the outputs are still set: `0`, `0`, `none`, empty, and the configured model.
+
+The step fails when `fail_on` is met, when every request to the API fails (for example an invalid key), or on an unexpected error. A single failed chunk is reported in the summary and does not fail the step.
+
+## Permissions
+
+| Permission | Needed for |
+| --- | --- |
+| `contents: read` | Reading the pull request and its diff. |
+| `pull-requests: write` | Posting the review and the summary comment. |
+
+Grant nothing else. With `pull-requests: read` only, the action still runs: findings become workflow annotations and the job summary, and nothing is posted to the PR.
+
+## More examples
+
+Use the outputs in a later step, and fail the job on high or critical findings:
+
+```yaml
+steps:
+  - uses: mayank-urnextdoor/ai-pr-reviewer@v1
+    id: review
+    with:
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      fail_on: high
+
+  - name: Report
+    if: always()
+    run: |
+      echo "findings: ${{ steps.review.outputs.findings_count }}"
+      echo "new comments: ${{ steps.review.outputs.comments_posted }}"
+      echo "highest severity: ${{ steps.review.outputs.highest_severity }}"
+```
+
+Try it without posting anything to the PR (results go to the job summary only), limited to one directory:
+
+```yaml
+- uses: mayank-urnextdoor/ai-pr-reviewer@v1
+  with:
+    anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+    dry_run: true
+    include: |
+      src/**
+    max_chunks: 3
+    effort: low
+```
+
+Add project conventions to the prompt and pick a model:
+
+```yaml
+- uses: mayank-urnextdoor/ai-pr-reviewer@v1
+  with:
+    anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+    model: claude-opus-5-5
+    severity_threshold: high
+    review_instructions: |
+      Database access goes through src/db; flag raw SQL elsewhere.
+      Public functions need JSDoc.
+```
 
 ## How it works
 
@@ -159,6 +258,10 @@ npm run build   # writes dist/index.js; commit it with your change
 Tests run offline: Octokit and the Anthropic client are stubbed. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Pull requests to this repository also run the action on themselves from the PR branch (`uses: ./`, see [`.github/workflows/self-review.yml`](.github/workflows/self-review.yml)). Without an `ANTHROPIC_API_KEY` repository secret that job takes the no-key path: it warns and passes.
+
+## Contributing
+
+Issues and focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the project layout and the rule that `dist/` is rebuilt and committed with each change.
 
 ## License
 

@@ -1,4 +1,4 @@
-name: "AI PR Reviewer (Claude)"
+name: "UND AI PR Reviewer"
 description: "Review pull requests with Claude and post inline review comments with suggested fixes."
 author: "Mayank"
 branding:
